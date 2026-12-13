@@ -604,8 +604,15 @@ static void sb_hud_render(void* gobj) {
     }
 }
 
-/* Only what the game's text encoder reads safely (sb_sis_text: '&', '!' and '_' on the name keyboard crashed it). */
-static void sb_text_clean(char* out, size_t cap, const char* in) { sb_sis_text(out, (uint32_t)cap, in); }
+static void sb_text_clean(char* out, size_t cap, const char* in) {
+    size_t n = 0;
+    for (; in && *in && n + 1 < cap; in++) {
+        char c = *in;
+        if (c == '[' || c == ']' || c == '+') c = ' '; /* SisLib control characters */
+        out[n++] = c;
+    }
+    out[n] = '\0';
+}
 
 static bool sb_text_ensure(SbRuntimeCtx* rc) {
     if (rc->title_text) return true;
