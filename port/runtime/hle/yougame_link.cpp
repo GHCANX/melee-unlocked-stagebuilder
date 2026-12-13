@@ -5744,6 +5744,35 @@ Match find_match(const Search& search_in, const std::function<bool()>& cancel_re
       } catch (const std::exception& e) {
         host::log("friends lobby: keyed room %s not reached (%.120s)", keyed.c_str(), e.what());
       }
+      // Owner 12-12 ("The lobby closed" on Create room; it should always open at once): the keyed copy can be held
+      // for another configuration too. The host then holds a fresh room of this session's own (no other build ever
+      // set it up), so Create room always opens. Invites carry its code; only finding this home by name waits.
+      if (!opened && own && !cancelled()) {
+        const std::string fresh = friends_room_contract::keyed_home_room(room_code, lobby_key + ":fresh:" + std::to_string(now_ms()));
+        try {
+          if (!fresh.empty()) {
+            json again = ticket_bridge(friends::lobby_v2_hold(lobby_key, g_friends_lobby_visibility, fresh,
+                                                              search.lobby_control ? search.lobby_control->mode() : "ffa"), 30000);
+            const std::string held = again.is_object() && again.count("room") && again["room"].is_string() ? again["room"].get<std::string>() : std::string();
+            if (!held.empty()) {
+              request = friends::lobby_v2_ticket(lobby_key, held);
+              const std::string next_url = again.value("url", ""), next_pass = again.value("ticket", "");
+              if ((g_broker || !next_url.empty()) && !next_pass.empty()) {
+                url = next_url; pass = next_pass; pass_at = now_ms();
+                room_code = friends::room(request);
+                { std::lock_guard<std::mutex> lock(g_mutex); friends::events.current_room(room_code); }
+                room->socket = std::make_unique<Socket>();
+                room->url = url; room->ticket = pass; room->code = room_code; room->ticket_request = request;
+                error.clear();
+                opened = room->socket->open_session(url, pass, room_code, &error, 10000, cancelled);
+                host::log("friends lobby: fresh room %s %s", room_code.c_str(), opened ? "opened" : "refused too");
+              }
+            }
+          }
+        } catch (const std::exception& e) {
+          host::log("friends lobby: fresh room not reached (%.120s)", e.what());
+        }
+      }
       if (!opened && error.empty()) error = first_error;
       own_home_refused = own && !opened;
     }
@@ -6841,10 +6870,13 @@ Match find_match(const Search& search_in, const std::function<bool()>& cancel_re
     player.port = seat + 1;
     player.local = seat == my_seat;
     player.id = p.value("id", "");
-    player.name = player.local ? me.name : p.value("name", "Player");
     // In Direct the room admits only the account behind the code we typed: that code is the
     // opponent's. Elsewhere the code is what the opponent sent, shown as theirs.
     player.code = player.local ? me.code : direct && !friends_mode ? search.direct_code : cands[conn].value("code", "");
+    player.name = player.local ? me.name : p.value("name", "");
+    if (!player.local && (player.name.empty() || player.name == "Player") && !player.code.empty())
+      player.name = player.code.substr(0, player.code.find('#'));
+    if (player.name.empty()) player.name = "Player";
     {
       const auto& c = cands[conn];
       player.slippi_code = player.local ? search.slippi_code

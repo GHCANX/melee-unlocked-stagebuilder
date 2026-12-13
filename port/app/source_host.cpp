@@ -3417,7 +3417,7 @@ int32_t h_slippi_command(uint8_t command, const uint8_t* payload, uint32_t paylo
           // Never in an online match or a replay, whatever the game library asks.
           const bool offline = !g_replaying && !slippi::online::is_online_match();
           if (offline && n == 2 && p[0] < 4 &&
-              (p[1] == 0 || p[1] == 1 || p[1] == 3 || p[1] == 4 || p[1] >= 0xFE)) {
+              ((p[1] <= 7 && p[1] != 2) || p[1] >= 0xFE)) {   // set_vs_pro keeps only released pros (Wizzrobe, RapMonster, Jmook too: therajah 12-12)
             practice_cpu::set_vs_pro(p[0], p[1] >= 0xFE ? -1 : p[1]);
             if (p[1] == 0xFE) gx::RenderOptions::live_cpu_20xx() = true;
           }
@@ -5649,6 +5649,7 @@ uint8_t replay_gate(int32_t frame, uint8_t phase) {
   if (!g_replay) return 0;
   if (phase == 0) {
     replay_hold_for_live_frame(frame);
+    render_dump::wait_for_room();   // Export video (--dump-unpaced): the encoders keep up with the unpaced replay
     // slp2mp4 (--cout): the last frame once, then each frame as it plays, as Slippi Dolphin prints them.
     if (render_dump::g_cout.load()) {
       static bool told_end = false;
@@ -5923,6 +5924,7 @@ void write_replay_recording(bool in_background) {
                 out.string().c_str(), file.size(), ms);
       if (ok && closed) net_trace::replay_saved(out.string().c_str());
       if (ok && closed) host::voice::replay::save(out.u8string(), voice);
+      if (ok && closed) mu_plugin::replay_saved(out.u8string().c_str());   // plugin API 2 (this thread)
     } else {
       host::log("replay: cannot write %s (error %lu)", out.string().c_str(), GetLastError());
     }
