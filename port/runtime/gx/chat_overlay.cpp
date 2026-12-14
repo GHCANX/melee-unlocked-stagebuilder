@@ -1069,7 +1069,10 @@ static_assert(invite_first_row(0, 2) == 0 && invite_first_row(3, 6) == 0 &&
 // there, anchored to the widened picture's edge (owner 12-11 screenshot).
 static float select_left(const Frame& f) {
   const float gw = f.game_x1 - f.game_x0, gh = f.game_y1 - f.game_y0;
-  return f.wide && gw > gh * 4.0f / 3.0f ? (f.game_x0 + f.game_x1) / 2 - gh * 2.0f / 3.0f : f.game_x0;
+  // The measures' picture is 1168 wide for 960 tall (the game's own picture, narrower than 4:3): centred on that, not on
+  // 4:3, or everything sat about 60 px left of its door (owner 12-11: the invite menu between two doors).
+  const float picture_w = gh * 1168.0f / 960.0f;
+  return f.wide && gw > picture_w ? (f.game_x0 + f.game_x1) / 2 - picture_w / 2 : f.game_x0;
 }
 void door_menu(const Frame& f) {
   const int door = f.menu_door, row = f.menu_row; const bool host = f.menu_host;
@@ -1307,7 +1310,8 @@ void own_door_mark(const Frame& f) {
   const float s6 = f.six_doors ? 0.9f : 1.0f;
   const float px = 18 * k * s6, zp = 15 * k * s6, pw = 30 * k * s6, ph = 18 * k * s6, gap = 8 * k * s6;
   const float tw = practice_menu::text_width(px, "Controls");
-  const float total = pw + gap + tw + (f.six_doors ? 5.0f : 12.4f) * k * s6;
+  // The pair's own width (owner 12-13: "the controls part isn't aligned": an extra 12.4 units pushed it left of the name).
+  const float total = pw + gap + tw;
   const float sx = (bar.x0 + bar.x1 - total) / 2, cy = (bar.y0 + bar.y1) / 2;
   dl()->AddRectFilled(ImVec2(sx, cy - ph / 2), ImVec2(sx + pw, cy + ph / 2), IM_COL32(96, 84, 236, 255), ph / 2);
   const float zw = practice_menu::text_width(zp, "Z");
