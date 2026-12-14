@@ -129,7 +129,8 @@ typedef struct SbRuntimeCtx {
     char         import_paths[SB_IMPORT_MAX][96]; /* the Load stage page's files, as import_names lists them */
     uint32_t     save_tick;        /* frames since the in-game layer was last checked for changes, while editing */
     uint32_t     saved_hash;       /* sb_doc_hash of the layer as last written to SB_INGAME_STAGE */
-    uint8_t      run_host;         /* the host this match runs on: 0 Battlefield, 1 Final Destination */
+    uint8_t      run_host;         /* the host this match runs on (SbHost) */
+    uint8_t      sync_mover;       /* re-sync the mover gobj's collision links each frame (its host's code does not) */
     bool         host_note;        /* the "host changes next session" message has shown for this change */
     bool         play;             /* a custom stage picked on stage select (sb_play_begin): no editing, VS rules */
     HSD_DObj*    baked_dobj[SB_ED_MAX_SHAPES]; /* static shape k's DObj on map gobj 0's layout joint */
@@ -240,6 +241,7 @@ static void host_set_joint_offset(void* ctx, uint16_t jobj_idx, float dx, float 
     SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
     if (SB_ED_IS_SHAPE_KEY(jobj_idx)) {
         uint16_t i = (uint16_t)(jobj_idx & 0x7FFFu);
+        if (i >= SB_ED_MAX_SHAPES) return;
         rc->live.offset[i][0] = dx;
         rc->live.offset[i][1] = dy;
         return;
@@ -627,24 +629,6 @@ static bool sb_text_ensure(SbRuntimeCtx* rc) {
     s_hud_rc = rc;
     t->render_callback = sb_hud_render;
     for (int i = 0; i < SB_HUD_TEXTS; i++) HSD_SisLib_803A6B98(t, 0.0f, 0.0f, "%s", "");
-    /* The menu's whole buffer at once (1.0.78 crash, "Memory Empty" at sislib.c:86 in sb_text_set after ~5000 frames
-     * of editing in a match): each sub-text that outgrew the buffer took a new, larger block and freed the old one,
-     * which this allocator never hands out again for a larger size, until the match's 18 KB text heap ran out. The
-     * buffer only shrinks its contents in place, so after this it never grows. */
-    {
-        SisBuffer* a = t->alloc_data;
-        const u32 want = 0x1400;   /* every sub-text full: about 3 KB with the rewrite's own margin */
-        if (a != NULL && a->data != NULL && a->size < want) {
-            const u32 used = (u32)(a->end - a->data) + 1u;
-            u8* nb = HSD_SisLib_Alloc((s32)want);
-            memcpy(nb, a->data, used);
-            HSD_SisLib_Free(a->data);
-            a->end = nb + (used - 1u);
-            a->data = nb;
-            a->size = want;
-            t->sis_buffer = nb;
-        }
-    }
     rc->last_text[0] = '\0';
     return true;
 }
@@ -852,6 +836,40 @@ static void sb_hide_icons(SbRuntimeCtx* rc) {
         if (rc->icon[k]) HSD_JObjSetFlagsAll(rc->icon[k], JOBJ_HIDDEN);
 }
 
+/* Worn crumble: a shape placed in the editor darkens in the live pool (SbPoolLive.tint). Baked joints keep their
+ * material. */
+static void host_set_tint(void* ctx, uint16_t jobj_idx, uint32_t rgb) {
+    SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
+    if (!SB_ED_IS_SHAPE_KEY(jobj_idx)) return;
+    uint16_t i = (uint16_t)(jobj_idx & 0x7FFFu);
+    if (i < SB_ED_MAX_SHAPES) rc->live.tint[i] = rgb;
+}
+
+/* Worn crumble: falling, a shape stops colliding but is still drawn: a pool shape is drawn as a ghost
+ * (SbPoolLive.ghost), a baked one loses its collision group while its joint stays. */
+static void host_set_solid(void* ctx, uint16_t group_idx, bool solid) {
+    SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
+    if (SB_ED_IS_SHAPE_KEY(group_idx)) {
+        uint16_t i = (uint16_t)(group_idx & 0x7FFFu);
+        if (i >= SB_ED_MAX_SHAPES) return;
+        if (solid) rc->live.ghost &= ~((uint64_t)1u << i);
+        else rc->live.ghost |= (uint64_t)1u << i;
+        return;
+    }
+    if (group_idx == SB_NO_INDEX || group_idx >= 256) return;
+    CollJoint* joints = mpGetGroundCollJoint();
+    if (!joints || !joints[group_idx].inner) return;
+    if (solid) mpJointUnhide(group_idx);
+    else mpJointHide(group_idx);
+}
+
+/* A stage sound: the game's common sound ids, full volume, centred (Crumble Tiles' crack and fall). */
+static void host_play_sound(void* ctx, int32_t sfx) {
+    (void)ctx;
+    if (sfx < 0 || sfx > 0xFFFF) return;
+    lbAudioAx_800237A8(sfx, 127, 64);
+}
+
 static const SbHostOps k_host_ops = {
     .set_group_enabled = host_set_group_enabled,
     .set_joint_hidden  = host_set_joint_hidden,
@@ -866,6 +884,9 @@ static const SbHostOps k_host_ops = {
     .attacker_hit      = host_attacker_hit,
     .shield_hit        = host_shield_hit,
     .set_owner         = host_set_owner,
+    .set_tint          = host_set_tint,
+    .set_solid         = host_set_solid,
+    .play_sound        = host_play_sound,
 };
 
 /* ---- Pendulum hits on fighters: the game's per-fighter stage hazard check (ftCo_800C07F8, device type 1, the
@@ -885,14 +906,8 @@ static float sb_bone_scale(HSD_JObj* bone) {
     return sqrtf(a * a + b * b + c * c);
 }
 
-static bool sb_pend_device(Ground_GObj* gobj, Fighter_GObj* fobj, Vec3* arg) {
-    (void)gobj;
-    SbRuntimeCtx* rc = s_pend_rc;
-    if (!rc || !fobj || !arg || rc->editor.active) return false;
-    Fighter* fp = GET_FIGHTER(fobj);
-    if (!fp) return false;
-    bool any = false;
-    for (uint16_t i = 0; i < rc->state.behav_count && !any; i++) any = rc->state.behaviours[i].desc.kind == SB_BH_PENDULUM;
+/* A pendulum touching one of the fighter's hurtboxes (sb_pendulum_contact) fills *hit. */
+static bool sb_pend_hurt(SbRuntimeCtx* rc, Fighter* fp, uint8_t slot, bool any, SbStageHit* hit) {
     if (!any) return false;
     SbHurtCapsule caps[15];
     uint32_t n = 0;
@@ -909,9 +924,26 @@ static bool sb_pend_device(Ground_GObj* gobj, Fighter_GObj* fobj, Vec3* arg) {
         caps[n].radius = hc->scale * sb_bone_scale(hc->bone);
         n++;
     }
+    if (!sb_pendulum_contact(&rc->state, slot, fp->player_idx, fp->x221B_b0, fp->facing_dir, caps, n, hit)) return false;
+    return true;
+}
+
+static bool sb_pend_device(Ground_GObj* gobj, Fighter_GObj* fobj, Vec3* arg) {
+    (void)gobj;
+    SbRuntimeCtx* rc = s_pend_rc;
+    if (!rc || !fobj || !arg || rc->editor.active) return false;
+    Fighter* fp = GET_FIGHTER(fobj);
+    if (!fp) return false;
+    /* The game has one stage hazard slot (ft_804D6570): pendulums, seesaws and rope bridges share this callback. */
     uint8_t slot = sb_fighter_slot(fp);
     SbStageHit hit;
-    if (!sb_pendulum_contact(&rc->state, slot, fp->player_idx, fp->x221B_b0, fp->facing_dir, caps, n, &hit)) return false;
+    bool any = false, seesaw = false;
+    for (uint16_t i = 0; i < rc->state.behav_count; i++) {
+        uint8_t k = rc->state.behaviours[i].desc.kind;
+        if (k == SB_BH_PENDULUM) any = true;
+        if (k == SB_BH_SEESAW || k == SB_BH_BRIDGE) seesaw = true; /* both launch through sb_seesaw_launch */
+    }
+    if (!(seesaw && sb_seesaw_launch(&rc->state, slot, &hit)) && !sb_pend_hurt(rc, fp, slot, any, &hit)) return false;
     lbColl_80008D30_arg1* d = &s_pend_hit[slot];
     memset(d, 0, sizeof(*d));
     d->state = HitCapsule_Enabled;
@@ -1394,6 +1426,9 @@ static void sb_export_step(SbRuntimeCtx* rc) {
 static void sb_proc(HSD_GObj* gobj) {
     SbRuntimeCtx* rc = (SbRuntimeCtx*)gobj->user_data;
     if (!rc) return;
+    /* A host whose code does not re-sync the mover gobj's collision each frame: the pool's lines follow its joints
+     * through this call instead, as Battlefield's gobj 6 does it (grBattle_GObj6_Callback2). */
+    if (rc->sync_mover && rc->mover_gobj) Ground_UpdateMapColl((Ground_GObj*)rc->mover_gobj);
     if (!rc->pool_synced) sb_pool_sync(rc); /* shapes loaded from ingame_stage.json show from the first frame */
     if (!rc->play) {
         /* Stage testing has no use for the match clock, and it sits over the editor's menu: keep it hidden
@@ -1528,6 +1563,12 @@ static void sb_proc(HSD_GObj* gobj) {
         }
         sn->slot = sb_fighter_slot(fp);
         sn->port = fp->player_idx;
+        /* on a ledge: CliffCatch through CliffJumpQuick2, the twelve ledge states (Crumble Tiles' crumble_tiles.c) */
+        sn->on_ledge = fp->motion_id >= ftCo_MS_CliffCatch && fp->motion_id <= ftCo_MS_CliffCatch + 11;
+        sn->facing = fp->facing_dir;
+        sn->weight = fp->co_attrs.weight;         /* seesaws: weight x distance tips them */
+        sn->vel_y = fp->self_vel.y;               /* and the speed a fighter lands with */
+        sn->idle = fp->motion_id == ftCo_MS_Wait; /* standing still slides downhill */
         sn->shield = fp->x221B_b0 && fp->shield_hit.bone;
         sn->shield_x = sn->shield_y = sn->shield_r = 0.0f;
         if (sn->shield) {
@@ -1546,7 +1587,7 @@ static void sb_proc(HSD_GObj* gobj) {
  * mu_test_vs_stage), the match is a time match with no clock, which one player can start (gm_80167BC8, mncharsel.c), and the editor opens as it starts.
  * Going back to the menus ends the session. The session stage is a stage installed in another slot when
  * SB_SESSION_STAGE names one (mu_export.py --install --slot), else the host of the stage the editor saved
- * (SB_INGAME_STAGE: Battlefield 31, Final Destination 32), so the Host row and a loaded stage take effect on the next
+ * (SB_INGAME_STAGE: its host's stage id, sb_editor_host_stage), so the Host row and a loaded stage take effect on the next
  * session; else the id in SB_SESSION_STAGE, else Battlefield. */
 #define SB_SESSION_STAGE "Mods/StageBuilder/session_stage.txt"
 #define SB_SESSION_DEFAULT_STAGE 31
@@ -1568,8 +1609,11 @@ static int sb_saved_stage_host(void) {
         while (*c == ' ' || *c == ':' || *c == '\t' || *c == '\n' || *c == '\r') c++;
         if (*c != '"') return -1;
         c++;
-        if (strncmp(c, "finaldestination\"", 17) == 0) return 32;
-        if (strncmp(c, "battlefield\"", 12) == 0) return 31;
+        for (unsigned h = 0; h < SB_HOST_COUNT; h++) {
+            const char* name = sb_editor_host_key(h);
+            const size_t n = strlen(name);
+            if (strncmp(c, name, n) == 0 && c[n] == '"') return sb_editor_host_stage(h);
+        }
         return -1;
     }
     return -1;
@@ -1584,7 +1628,8 @@ int sb_session_stage(void) {
         if (digits && n <= 1023) installed = n;
     }
     /* A stage installed in another stage's slot (mu_export.py --install --slot) is played there; otherwise the host
-     * the editor saved wins over an older 31 or 32 in the file. */
+     * the editor saved wins over an older 31 or 32 in the file. (Only mu_export.py writes the file, so 28, 8, 2 or 3
+     * there is a stage installed in that slot, not the Dream Land, Yoshi's Story, Fountain or Stadium host.) */
     if (installed >= 0 && installed != 31 && installed != 32) return installed;
     if (saved > 0) return saved;
     return installed >= 0 ? installed : SB_SESSION_DEFAULT_STAGE;
@@ -1616,7 +1661,7 @@ static void sb_apply_doc_ranges(const SbEdDoc* d) {
              (int)c[3], (int)c[2], (int)b[0], (int)b[1], (int)b[3], (int)b[2]);
 }
 
-static void sb_attach_common(int mover_map_id, bool always_attach) {
+static void sb_attach_common(int mover_map_id, int host, unsigned flags, bool always_attach) {
     HSD_Archive* archive = grDatFiles_801C6330(0)->unk0;
     const uint8_t* sbb = archive ? (const uint8_t*)HSD_ArchiveGetPublicAddress(archive, "sb_behaviours") : NULL;
     if (!always_attach && !sbb && !s_session && !s_play_path[0]) {
@@ -1656,7 +1701,8 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
     }
     bool baked_loaded = !rc->play && sb_editor_load_baked(&rc->editor, SB_BASE_STAGE) > 0;
     if (rc->play || s_session) sb_apply_doc_ranges(&rc->editor.doc);
-    rc->run_host = mover_map_id == 3 ? 1u : 0u;
+    rc->run_host = (uint8_t)((unsigned)host % SB_HOST_COUNT);
+    rc->sync_mover = (flags & SB_ATTACH_SYNC) ? 1u : 0u;
 
     /* Locate the mover map gobj (6 on Battlefield, 3 on Final Destination).
      * Ground_GetStageGObj creates stage GObjs on p_link 5 (NOT 3). */
@@ -1664,6 +1710,10 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
         if (g == ctrl || g->classifier != HSD_GOBJ_CLASS_STAGE || g->user_data_kind != 3) continue;
         Ground* gp = GET_GROUND(g);
         if (gp && gp->map_id == mover_map_id) { rc->mover_gobj = g; break; }
+    }
+    if (rc->mover_gobj && (flags & SB_ATTACH_BIND)) {
+        /* A host whose code never binds this gobj's collision links: bind them here (as Ground_JObjInline1). */
+        Ground_InitMapColl(GET_JOBJ(rc->mover_gobj), mover_map_id);
     }
     if (rc->mover_gobj) {
         /* hsdtool ends map gobj 6/3 with [box slots][triangle slots][cursor][palette][info]; the info joint's
@@ -1780,7 +1830,12 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
 }
 
 void sb_attach_runtime(int mover_map_id) {
-    sb_attach_common(mover_map_id, false);
+    /* Battlefield's mover gobj is 6, Final Destination's 3; both hosts' code binds and re-syncs its collision. */
+    sb_attach_common(mover_map_id, mover_map_id == 3 ? SB_HOST_FINAL_DESTINATION : SB_HOST_BATTLEFIELD, 0u, false);
+}
+
+void sb_attach_runtime_host(int mover_map_id, int host, unsigned flags) {
+    sb_attach_common(mover_map_id, host, flags, false);
 }
 
 static void sb_on_init(void) {
@@ -1792,7 +1847,7 @@ static void sb_on_init(void) {
     mu_gr_wind_gobj();
     Ground_801C39C0();
     Ground_801C3BB4();
-    sb_attach_common(6, true);
+    sb_attach_common(6, SB_HOST_BATTLEFIELD, 0u, true);
 }
 
 const MuGrStage mu_gr_stagebuilder = { .name = "Stage Builder", .file = "GrNBa.dat", .map_gobjs = NULL, .on_init = sb_on_init, .on_demo_init = mu_gr_demo_nop, .on_load = mu_gr_event_nop, .on_start = mu_gr_event_nop, .callback4 = mu_gr_false, .on_touch_line = mu_gr_no_touch_line, .on_check_shadow_render = mu_gr_shadow_always, .flags = MU_GR_READY };
