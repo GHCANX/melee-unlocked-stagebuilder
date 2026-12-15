@@ -218,7 +218,7 @@ class Screen(unittest.TestCase):
         self.assertIn('int mu_lobby_curtain(void) { return 0; }', noslippi)
         self.assertIn('void mu_lobby_curtain_frame(', noslippi)
         draw = body(self.inc, 'static void mu_f4_draw(CSSData* css, int i, const MuLobbySeat* s)')
-        self.assertIn('if (mu_friends_css_frames < 2 || mu_lobby_curtain()) mnCharSel_804D6CF6 = 3;', draw)   # no pick burst
+        self.assertIn('if (mu_friends_css_frames < 2 || mu_lobby_curtain() || same_fighter) mnCharSel_804D6CF6 = 3;', draw)   # no pick burst, no name call on a color change
         texts = body(self.inc, 'static void mu_f4_texts(int mine)')
         self.assertIn('if (!mu_lobby_curtain()) --mu_f4.note_frames;', texts)
         self.assertIn('if (mu_lobby_curtain()) s = "";', body(self.inc, 'static void mu_f4_line('))
@@ -353,19 +353,23 @@ class ReviewFixes(unittest.TestCase):
         doors = body(self.inc, 'static void mu_f4_doors(CSSData* css, int mine)')
         self.assertIn('if (--mu_f4.hold[i] == 0) mu_f4.sig[i] = 0;', doors)
 
-    def test_unpick_only_after_a_pick(self):
+    def test_unpick_only_after_a_pick_or_a_hover(self):
         local = body(self.inc, 'static void mu_f4_local(CSSData* css, int mine)')
         self.assertIn('if (mu_f4.view.flags & MU_LOBBY_F_STARTED) return;', local)
         self.assertLess(local.index('MU_LOBBY_F_STARTED'), local.index('mu_f4_send(req, size)'))
         head = '} else if (sent[0] == MU_LOBBY_OP_PICK) {'
         unpick = local[local.index(head) + len(head):]
         self.assertIn('req[0] = MU_LOBBY_OP_UNPICK;', unpick[:unpick.index('}')])
+        # Off the icons after a hover: UNPICK takes the hover back, so the others' view of the door empties too.
+        head = '} else if (req[0] == MU_F4_IDLE && sent[0] == MU_LOBBY_OP_HOVER) {'
+        unhover = local[local.index(head) + len(head):]
+        self.assertIn('req[0] = MU_LOBBY_OP_UNPICK;', unhover[:unhover.index('}')])
         head = '} else if (req[0] == MU_F4_IDLE) {'
         idle = local[local.index(head) + len(head):]
         idle = idle[:idle.index('}')]
         self.assertIn('sent[0] = MU_F4_IDLE;', idle)
-        self.assertIn('return;', idle)                         # off the icons after a hover: nothing
-        self.assertEqual(local.count('MU_LOBBY_OP_UNPICK'), 1)  # the only UNPICK is the one after a PICK
+        self.assertIn('return;', idle)                         # nothing out, or the hover already taken back
+        self.assertEqual(local.count('MU_LOBBY_OP_UNPICK'), 2)  # after a PICK, and after a HOVER
         # A new visit (back from the stage select) whose pick the room has sends nothing.
         self.assertIn('if (sent[0] == 0xFF && (me->flags & MU_LOBBY_S_PICKED) &&', local)
 
@@ -481,7 +485,12 @@ class VerifyFixes(unittest.TestCase):
         self.assertIn('const int kind = lobby::doubles_frame(t == "welcome" ? m["muLobby"] : m) ? friends::kRoomDoubles : friends::kRoomFriends4;', fm)
         self.assertIn('return reroute(kind, true, "its first frames carry that lobby");', fm)
         self.assertIn('return reroute(friends::kRoom1v1, true, "its first frames carry no lobby");', fm)
-        self.assertIn('const bool kind_refusal = room->socket->kind_refused();\n'
+        # A known Friends lobby (a listed room) that answers lobby_mismatch is another version: one plain line, no reroute.
+        self.assertIn('const bool kind_refusal = room->socket->kind_refused();\n', fm)
+        self.assertIn('    if (!cancelled() && !kind_refusal && room->socket->lobby_mismatch() &&\n'
+                      '        friends::events.room_kind(room_code) == friends::kRoomFriends4) {\n', fm)
+        self.assertIn('      return fail(friends::kOtherVersionRoom);\n'
+                      '    }\n'
                       '    if (!kind_heard && !cancelled() && (room->socket->lobby_mismatch() || kind_refusal) &&\n'
                       '        friends::events.mismatch_reroutes(room_code, kind_refusal)) {\n'
                       '      const int next = friends::events.mismatch_next(room_code, joined_kind, error, kind_refusal);\n'

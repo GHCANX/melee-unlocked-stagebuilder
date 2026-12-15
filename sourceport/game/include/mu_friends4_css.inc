@@ -56,7 +56,7 @@ static struct {
                                      * other kind at the next frame is the host's own switch press */
     unsigned char partner_sent[4];
     unsigned char sent[4];          /* this player's last HOVER/PICK/UNPICK request, sent[0] 0xFF: none,
-                                     * MU_F4_IDLE: off the icons after a hover (nothing went out) */
+                                     * MU_F4_IDLE: no pick or hover outstanding */
     unsigned char seat_sent[MU_F4_DOORS][2];  /* the host's last SEAT {kind, level} per door */
     unsigned char cpu_sent[MU_F4_DOORS][3];   /* the host's last CPU_PICK {ch, color, team} per door */
     MuLobbyRules rules_sent, rules_drawn;
@@ -515,17 +515,21 @@ static u32 mu_friends4_css_start(u32 trigger, int ready)
     if (mu_f4.mode_pending || mu_f4.mode_seen != ((mu_f4.view.mode & (MU_LOBBY_M_SQUAD | MU_LOBBY_M_MELEEVS)) | (mu_f4.view.rules.teams ? 1 : 0))) {
         lbAudioAx_80024030(3);
         mu_f4_note(MU_LOBBY_HINT_CHANGED);
+        OSReport("friends lobby: START refused: the room's mode changed (pending %d, seen %u, room %u)\n", mu_f4.mode_pending,
+                 (unsigned) mu_f4.mode_seen, (unsigned) ((mu_f4.view.mode & (MU_LOBBY_M_SQUAD | MU_LOBBY_M_MELEEVS)) | (mu_f4.view.rules.teams ? 1 : 0)));
         return 0;
     }
     /* Squad refusals must be readable before vanilla has two locked coins. */
     if (!ready && !(mu_f4.view.mode & MU_LOBBY_M_SQUAD)) return 0;
     if (!mu_f4.view_ok || !(mu_f4.view.flags & MU_LOBBY_F_HOST)) {
+        OSReport("friends lobby: START refused: %s\n", mu_f4.view_ok ? "not the host in the room's view" : "no room view yet");
         lbAudioAx_80024030(3);
         mu_f4_note(mu_f4.view_ok && (mu_f4.view.flags & MU_LOBBY_F_KNOWN) ? MU_LOBBY_HINT_WAIT_HOST
                                                                            : MU_LOBBY_HINT_OPENING);
         return 0;
     }
     if (mu_f4.view.block_hint != MU_LOBBY_HINT_PRESS_START) {
+        OSReport("friends lobby: START refused by the room's state (hint %u)\n", (unsigned) mu_f4.view.block_hint);
         lbAudioAx_80024030(3);
         mu_f4_note(mu_f4.view.block_hint);
         return 0;
@@ -946,11 +950,16 @@ static void mu_f4_local(CSSData* css, int mine)
             return;
         }
     } else if (sent[0] == MU_LOBBY_OP_PICK) {
-        /* A pick taken back up: UNPICK, only ever after a PICK; the hover follows on the next frame. */
+        /* A pick taken back up: UNPICK after a PICK; the hover follows on the next frame. */
+        req[0] = MU_LOBBY_OP_UNPICK;
+        size = 1;
+    } else if (req[0] == MU_F4_IDLE && sent[0] == MU_LOBBY_OP_HOVER) {
+        /* Off the icons after a hover: UNPICK clears the hover too, so the others' view of this door empties
+         * as this player's own does (a room without hover clearing ignores it). */
         req[0] = MU_LOBBY_OP_UNPICK;
         size = 1;
     } else if (req[0] == MU_F4_IDLE) {
-        /* Off the icons after a hover, or nothing yet: nothing to take back, nothing goes out. */
+        /* Nothing out, or the hover already taken back: nothing goes out. */
         sent[0] = MU_F4_IDLE;
         return;
     }
@@ -1027,13 +1036,15 @@ static void mu_f4_draw(CSSData* css, int i, const MuLobbySeat* s)
     if (s->kind != MU_LOBBY_KIND_OPEN && (s->flags & MU_LOBBY_S_PICKED) && mu_f4_icon_of(s->pick_ch) < CSS_NONE) {
         /* The coin goes down on the fighter, as the player's own drop does (Melee's B-return helper). */
         if (hand->x5 == 1 && hand->x6 == i) hand->x5 = 2;
+        const int same_fighter = p->ckind == (s8) s->pick_ch;   /* a color change: the fighter stays */
         p->ckind = (s8) s->pick_ch;
         p->team = door->team = s->pick_team;
         {
             /* Redrawing the room's picks when the screen is built isn't anyone picking: no pick sounds or name
              * calls. 3 is the value FDEC already keeps quiet on, and sound is all it decides there. */
             const u8 scene = mnCharSel_804D6CF6;
-            if (mu_friends_css_frames < 2 || mu_lobby_curtain()) mnCharSel_804D6CF6 = 3;
+            /* A color change isn't a new pick either (1.0.78 report: "repeats the character's name when changing color"). */
+            if (mu_friends_css_frames < 2 || mu_lobby_curtain() || same_fighter) mnCharSel_804D6CF6 = 3;
             mnCharSel_8025FDEC((u8) i);
             mnCharSel_804D6CF6 = scene;
         }
@@ -2311,8 +2322,8 @@ static void mu_f4_panel_text(const MuLobbyView* v, unsigned hint, int noted, int
     if (!p->gray[0] && host && partner->kind != MU_LOBBY_KIND_HUMAN && !(v->flags & MU_LOBBY_F_STARTED) &&
         !(v->mode & MU_LOBBY_M_SEARCHING))
         /* Still finding one online: name what else the tab holds, a friend on a second controller first. */
-        p->gray = partner->kind == MU_LOBBY_KIND_OPEN && want == MU_LOBBY_WANT_FIND ? "Tab: Player 2, CPU, Pro AI"
-                                                                                  : "Tab changes partner";
+        p->gray = partner->kind == MU_LOBBY_KIND_OPEN && want == MU_LOBBY_WANT_FIND ? "A on tab: P2, CPU, Pro AI"
+                                                                                  : "Change partner: A on its tab";
 }
 
 /* One subtext, written only when its words or colour change. */
@@ -3086,11 +3097,19 @@ static void mu_friends4_css_frame(void)
         if (test_humans != NULL && *test_humans && humans < test_humans[0] - '0') test_stage = NULL;
         /* MELEE_TEST_LOBBY_MELEEVS (the host's hook, slippi_online): and only once the room's mode is MeleeVS. */
         if (mu_test_getenv("MELEE_TEST_LOBBY_MELEEVS") != NULL && !(mu_f4.view.mode & MU_LOBBY_M_MELEEVS)) test_stage = NULL;
+        {   /* tests: why the host's START is not offered, each time it changes */
+            static int said = -1;
+            if (test_stage != NULL && mu_f4.view_ok && mu_f4_host() && (int) mu_f4.view.block_hint != said) {
+                said = (int) mu_f4.view.block_hint;
+                OSReport("friends lobby test: START hint %d, %d people\n", said, humans);
+            }
+        }
         if (test_stage != NULL && *test_stage && mu_f4.view_ok && mu_f4_host() && !mu_f4.leaving &&
             (mu_f4.view.block_hint == MU_LOBBY_HINT_PRESS_START ||
              (mu_f4_doubles() && (mu_f4.view.block_hint == MU_LOBBY_HINT_START_SEARCH ||
                                   mu_f4.view.block_hint == MU_LOBBY_HINT_START_PARTNER)))) {
-            if (++ready_frames == 60) (void) mu_friends4_css_start(HSD_PAD_START, mnCharSel_804D6CF2 == 0);
+            /* MELEE_TEST_LOBBY_TEAM picks through the room, not the door: the room's own pick check (the hint) stands in */
+            if (++ready_frames == 60) (void) mu_friends4_css_start(HSD_PAD_START, mnCharSel_804D6CF2 == 0 || mu_test_getenv("MELEE_TEST_LOBBY_TEAM") != NULL);
         } else {
             ready_frames = 0;
         }

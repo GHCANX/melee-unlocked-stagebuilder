@@ -744,7 +744,9 @@ LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (w == VK_F1 && !(l & (1 << 30))) g_escape_press.store(true);
       } else {
         if (w == VK_F1 && !(l & (1 << 30))) g_settings_toggle.store(true);
-        if (w == VK_F12 && !(l & (1 << 30))) send_logs::request();   // Send logs (send_logs.h)
+        // Shift+F12 (owner 12-14): F12 alone is Steam's screenshot key and what a Share button is often mapped to, and
+        // opened Send logs at every press (a 1.0.80 report).
+        if (w == VK_F12 && !(l & (1 << 30)) && (GetKeyState(VK_SHIFT) & 0x8000)) send_logs::request();   // Send logs (send_logs.h)
         if (w == VK_F11 && !(l & (1 << 30))) g_legacy_settings_toggle.store(true);
         if (w == VK_ESCAPE && !(l & (1 << 30))) g_escape_press.store(true);   // the in-game menu, same rules as F1
       }
@@ -854,7 +856,18 @@ void window_prefer_vulkan(bool) {}   // a Win32 window takes any renderer
 // MELEE_TEST_BIG_WINDOW=1 (hidden test runs): keep the exact client size asked for (see window_create).
 static bool g_exact_client_size = false;
 
+static bool g_export_window = false, g_fill_display = false;
+void window_export(bool fill_display) { g_export_window = true; g_fill_display = fill_display; }
+
 void* window_create(int w, int h, const wchar_t* title, bool visible, bool flip) {
+  if (g_export_window) visible = false;
+  if (g_fill_display) {   // the main display's mode, in its real pixels whatever the DPI scale
+    DEVMODEW mode{}; mode.dmSize = sizeof mode;
+    if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode) && mode.dmPelsWidth >= 320 && mode.dmPelsHeight >= 240) {
+      w = (int)mode.dmPelsWidth; h = (int)mode.dmPelsHeight;
+      log("window: export window %dx%d, the main display's size", w, h);
+    }
+  }
   // Starting DLSS and the graphics device keeps this thread away from its messages for 5 to 12 s on some
   // PCs (sl.dlss alone took 5.4 s on 11-19). After about 4 s Windows calls a window that has not read its
   // messages hung and swaps it for a "ghost" window of its own, which also takes the foreground: the game
@@ -1607,6 +1620,9 @@ static void midtick_note_poll();   // the mid-tick test press (below, with input
 namespace {
 bool g_capture_key_baseline[256]{};
 unsigned short g_capture_pad_baseline[4]{};
+// The sticks at the start of a capture (owner 12-12: a Frame1 in XInput sends C-up as the right stick, which the
+// binding screen never heard). A stick pushed from rest is reported as 0x10000 | axis << 1 | (pushed negative).
+short g_capture_axis_baseline[4][4]{};
 PadState g_capture_gc_baseline[4]{};
 uint16_t g_capture_ds4_baseline[4]{};
 uint16_t g_capture_swpro_baseline[4]{};
@@ -1769,6 +1785,8 @@ void input_begin_capture() {
     g_capture_pad_baseline[idx] = xinput_state(idx, &xs) ?
         xinput_binding_buttons(xs.Gamepad.wButtons, xs.Gamepad.bLeftTrigger,
                                xs.Gamepad.bRightTrigger, 140, 140) : 0;
+    const short axes[4] = {xs.Gamepad.sThumbLX, xs.Gamepad.sThumbLY, xs.Gamepad.sThumbRX, xs.Gamepad.sThumbRY};
+    for (int a = 0; a < 4; ++a) g_capture_axis_baseline[idx][a] = axes[a];
     g_capture_gc_baseline[idx] = gc[idx];
   }
   { std::lock_guard<std::mutex> lock(g_ds4_mutex); for (int idx = 0; idx < 4; ++idx) { PadState raw{}; uint16_t buttons=0; g_capture_ds4_baseline[idx] = controller_relay::active() ? (relay_ps(idx,raw,buttons),buttons) : g_ds4_buttons[idx]; } }
@@ -1819,12 +1837,20 @@ bool input_poll_capture(CaptureDevice& device, int& value, int& device_index) {
     if (!wanted(CaptureDevice::XInputPad, idx)) continue;
     XINPUT_STATE xs{};
     if (!xinput_state(idx, &xs)) continue;
+    // A trigger counts for a binding from 40 (owner 12-11: a Frame1's light shield, sent as a partial trigger, was
+    // never seen at 140).
     const uint16_t buttons = xinput_binding_buttons(xs.Gamepad.wButtons, xs.Gamepad.bLeftTrigger,
-                                                    xs.Gamepad.bRightTrigger, 140, 140);
+                                                    xs.Gamepad.bRightTrigger, 40, 40);
     unsigned short newly = buttons & ~g_capture_pad_baseline[idx];
     if (newly) {
       unsigned short lowest = newly & (~(newly - 1));
       g_capturing.store(false); device = CaptureDevice::XInputPad; value = lowest; device_index = idx; return true;
+    }
+    const short axes[4] = {xs.Gamepad.sThumbLX, xs.Gamepad.sThumbLY, xs.Gamepad.sThumbRX, xs.Gamepad.sThumbRY};
+    for (int a = 0; a < 4; ++a) {
+      if (std::abs((int)axes[a]) < 20000 || std::abs((int)g_capture_axis_baseline[idx][a]) > 10000) continue;
+      g_capturing.store(false); device = CaptureDevice::XInputPad; value = 0x10000 | (a << 1) | (axes[a] < 0 ? 1 : 0);
+      device_index = idx; return true;
     }
   }
   PadState gc[4];
@@ -2396,6 +2422,9 @@ static void script_pads(uint32_t frame, bool update_state, PadState out[], int f
 static std::mutex g_devices_mutex;
 // Triples (MuHostApi.pad_read_extra): pads 5 and 6 as the game's last poll left them, game thread only.
 static PadState g_extra_pads[2] = {{0, 0, 0, 0, 0, 0, 0, 0, 0, -1}, {0, 0, 0, 0, 0, 0, 0, 0, 0, -1}};
+// The retrace when the game last read pads 5 and 6 (input_poll_extra: only a Triples game does). The second GameCube
+// adapter is read only while that is recent, so no other game pays for it.
+static std::atomic<uint32_t> g_extra_asked{0};
 static PortSource g_extra_feeding[2] = {{DeviceKind::None, -1}, {DeviceKind::None, -1}};   // what feeds pads 5 and 6 (rumble)
 // extra: when given, pads 5 and 6 (Triples): the next connected controllers that no port 1-4 is set to.
 static void read_devices(PadState out[4], InputDebugSnapshot& debug, bool side_effects,
@@ -2476,6 +2505,7 @@ static void read_devices(PadState out[4], InputDebugSnapshot& debug, bool side_e
     // A Frame1 in XInput mode sends GameCube units on its own grid (box_xinput_observe).
     const int16_t raw_axes[4] = {g.sThumbLX, g.sThumbLY, g.sThumbRX, g.sThumbRY};
     const int8_t was_box = g_box_xinput[idx].state;
+    if (g_frame1_xinput_named.load() && g_box_xinput[idx].state == 0) g_box_xinput[idx].state = 1;   // named a Frame1
     box_xinput_observe(g_box_xinput[idx], raw_axes);
     const BoxXInputDetect det = g_box_xinput[idx];
     g_box_xinput_state[idx].store((int)(uint8_t)det.state | ((int)(uint8_t)det.first << 8), std::memory_order_relaxed);
@@ -2488,6 +2518,10 @@ static void read_devices(PadState out[4], InputDebugSnapshot& debug, bool side_e
     // than the game's own deadzone, and exactly where a box controller in XInput mode puts some of its
     // modifier coordinates, which then did nothing. The game already ignores a resting stick.
     int sx = axis(g.sThumbLX), sy = axis(g.sThumbLY), cx = axis(g.sThumbRX), cy = axis(g.sThumbRY);
+    // A PhobGCC stick in an Xbox-mode pad (a HayBox, owner 12-12): its PhobGCC slot's calibration and filters, when on.
+    { int8_t px, py, pcx, pcy;
+      if (gcadapter_phob_xinput(idx, g.sThumbLX, g.sThumbLY, g.sThumbRX, g.sThumbRY, g.bLeftTrigger, g.bRightTrigger, px, py, pcx, pcy)) {
+        sx = px; sy = py; cx = pcx; cy = pcy; } }
     if (const uint8_t inv = g_xinput_stick_invert[idx & 3]) {   // Controls: a direction the pad reports reversed
       auto flip = [](int v) { return std::clamp(-v, -128, 127); };
       if (inv & HID_INVERT_STICK_X) sx = flip(sx);
@@ -2621,11 +2655,28 @@ static void read_devices(PadState out[4], InputDebugSnapshot& debug, bool side_e
       extra[n++] = pad;
     };
     for (int i = 0; i < 4; ++i) take(DeviceKind::GCAdapter, i, (gc_mask & (1u << i)) != 0, gc[i]);
+    // A second GameCube adapter (owner 12-12): its sockets come right after the first's, as sockets 5 to 8.
+    PadState gc2[4];
+    const uint32_t asked = g_extra_asked.load(std::memory_order_relaxed);
+    static const bool gc2_test = host::test_env::getenv("MELEE_TEST_ADAPTER2_SCRIPT") != nullptr;
+    const uint32_t gc2_mask = gc2_test || (asked && retrace_count() - asked < 120) ? gcadapter2_poll(gc2) : 0u;
+    for (int i = 0; i < 4; ++i) take(DeviceKind::GCAdapter, 4 + i, (gc2_mask & (1u << i)) != 0, gc2[i]);
     for (int i = 0; i < 4; ++i) take(DeviceKind::XInputPad, i, xin_connected[i], xin[i]);
     for (int i = 0; i < 4; ++i) take(DeviceKind::DS4Pad, i, ds4_connected[i], ds4[i]);
     for (int i = 0; i < 4; ++i) take(DeviceKind::SwitchPro, i, swpro_connected[i], swpro[i]);
     for (int i = 0; i < 4; ++i) take(DeviceKind::HidPad, i, hid_connected[i], hid[i]);
-    if (side_effects) { g_extra_feeding[0] = feeding[0]; g_extra_feeding[1] = feeding[1]; }
+    if (side_effects) {
+      for (int k = 0; k < 2; ++k)
+        if (feeding[k].kind != g_extra_feeding[k].kind || feeding[k].index != g_extra_feeding[k].index)
+          log("input: player %d now reads %s %d", 5 + k, feeding[k].kind == DeviceKind::GCAdapter ? "GameCube adapter socket" :
+              feeding[k].kind == DeviceKind::None ? "nothing, socket" : "controller", feeding[k].index + 1);
+      g_extra_feeding[0] = feeding[0]; g_extra_feeding[1] = feeding[1];
+      static uint16_t last5 = 0xFFFF;
+      if (gc2_test && extra[0].button != last5) {
+        last5 = extra[0].button;
+        log("input: player 5 buttons %04x, stick %d,%d", last5, extra[0].stick_x, extra[0].stick_y);
+      }
+    }
   }
   // Background input off and another window in front: every port stays plugged in but neutral.
   // The arena's viewer in front: its presses are its own (GitHub #143: B on the viewer backed this game out of the
@@ -2852,7 +2903,11 @@ struct UiSnapshot {
       for (int i = 0; i < 4; ++i) pads[i].button &= static_cast<uint16_t>(~remove);
     }
     // Buttons the overlay holds from the game (window_withhold_buttons), after the overlay's copy.
-    if (const uint16_t withheld = g_ui_withheld.load(std::memory_order_relaxed))
+    // A plugin's withheld buttons (plugin API 2 withhold_buttons) go the same way, but only outside a match (owner 12-12:
+    // game inputs come first): while fighters simulate (scene_frame, gm_GetFrameCount, counts from 1) a plugin never
+    // takes a button, so one that forgets to let go cannot eat a press mid-game.
+    if (const uint16_t withheld = (uint16_t)(g_ui_withheld.load(std::memory_order_relaxed) |
+                                             (scene_frame == 0 ? mu_plugin::withheld_buttons() : 0u)))
       for (int i = 0; i < 4; ++i) pads[i].button &= static_cast<uint16_t>(~withheld);
     if (!console && g_ui_capture.load()) {
       // UI capture is global, not player-one-only. Keeping ports 2-4 live made menu navigation
@@ -3090,6 +3145,7 @@ bool input_changed_since_poll(double tick_start) {
 }
 
 void input_poll_extra(PadState out[2]) {
+  g_extra_asked.store(retrace_count(), std::memory_order_relaxed);
   out[0] = g_extra_pads[0];
   out[1] = g_extra_pads[1];
 }
@@ -3342,6 +3398,8 @@ void input_debug_snapshot(InputDebugSnapshot& snapshot) {
     auto axis = [&det](SHORT v) { return (int)box_xinput_axis(det, v); };
     // Same reading as input_poll: no deadzone, no trigger floor.
     int sx = axis(g.sThumbLX), sy = axis(g.sThumbLY), cx = axis(g.sThumbRX), cy = axis(g.sThumbRY);
+    { int8_t px, py, pcx, pcy;   // the PhobGCC slot's output the game read (no second step)
+      if (gcadapter_phob_xinput_last(idx, px, py, pcx, pcy)) { sx = px; sy = py; cx = pcx; cy = pcy; } }
     if (const uint8_t inv = g_xinput_stick_invert[idx & 3]) {   // Controls: a direction the pad reports reversed
       auto flip = [](int v) { return std::clamp(-v, -128, 127); };
       if (inv & HID_INVERT_STICK_X) sx = flip(sx);
