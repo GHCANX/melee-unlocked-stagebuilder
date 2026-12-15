@@ -148,12 +148,14 @@ static const char* const k_textures[] = {
     "sand", "checker", "white", "water", "tile", "grate", "cloud", "space"
 };
 static const char* const k_behaviours[] = {
-    "none", "move", "spin", "crumble", "bounce", "conveyor", "breakable", "swing", "pendulum"
+    "none", "move", "spin", "crumble", "bounce", "conveyor", "breakable", "swing", "pendulum", "seesaw", "bridge"
 };
 static const char* const k_props[] = {
     "tree", "bush", "rock", "crate", "pipe", "column", "flag", "torch"
 };
-static const char* const k_hosts[] = { "battlefield", "finaldestination" };
+static const char* const k_hosts[SB_HOST_COUNT] = {
+    "battlefield", "finaldestination", "dreamland", "yoshistory", "fountain"
+};
 static const char* const k_bgs[] = { "sky", "space", "sunset", "night", "host" };
 static const char* const k_music[] = {
     "mutecity", "battlefield", "finaldestination", "fountain", "yoshistory", "corneria",
@@ -170,7 +172,7 @@ static const char* const k_items[] = {
     "poke_ball"
 };
 static const char* const k_presets[] = {
-    "Starter", "Battlefield", "Final Dest", "Yoshi's", "Stadium", "Fountain"
+    "Starter", "Battlefield", "Final Dest", "Yoshi's", "Stadium", "Fountain", "Dream Land"
 };
 
 static float snap_val(float v, bool snap) {
@@ -280,6 +282,13 @@ void sb_editor_load_preset(SbEditor* ed, uint8_t preset) {
         d->shapes[d->shape_count - 1].behav_period = 360;
         add_preset_shape(d, 3, 2, 12, 0,   0.0f, 43.0f,  28.0f,  4.0f);
         break;
+    case SB_PRESET_DREAM_LAND: /* Dream Land N64: a long floor and three platforms */
+        d->blast[0] = -255.0f; d->blast[1] = 255.0f; d->blast[2] = 250.0f; d->blast[3] = -123.0f;
+        add_preset_shape(d, 0, 1, 1, 1,   0.0f, -15.0f, 154.0f, 30.0f);
+        add_preset_shape(d, 3, 2, 4, 0, -43.0f,  30.0f,  38.0f,  4.0f);
+        add_preset_shape(d, 3, 2, 4, 0,  43.0f,  30.0f,  38.0f,  4.0f);
+        add_preset_shape(d, 3, 2, 4, 0,   0.0f,  51.0f,  38.0f,  4.0f);
+        break;
     default: /* SB_PRESET_STARTER */
         add_preset_shape(d, 0, 1, 0, 1,   0.0f, -15.0f, 180.0f, 30.0f);
         break;
@@ -363,7 +372,7 @@ bool sb_editor_mirror_selected(SbEditor* ed, uint8_t port) {
             for (uint8_t j = 0; j < copy.poly_count; j++) copy.poly_pts[j][0] = -copy.poly_pts[j][0];
         }
         if (copy.behav_kind == SB_BH_MOVE || copy.behav_kind == SB_BH_CONVEYOR || copy.behav_kind == SB_BH_SWING ||
-            copy.behav_kind == SB_BH_PENDULUM)
+            copy.behav_kind == SB_BH_PENDULUM || copy.behav_kind == SB_BH_SPIN) /* a spin's pivot offset */
             copy.behav_a = -copy.behav_a;
         uint16_t idx = ed->doc.shape_count++;
         ed->doc.shapes[idx] = copy;
@@ -768,7 +777,7 @@ static void step_private_menu(SbEditor* ed, SbPlayerState* pl, const SbEditorInp
             ed->export_request = (uint8_t)(1u + (uint8_t)(pl - ed->players)); /* changes nothing: no undo step */
         } else if (pl->menu_page == SB_MENU_STAGE) {
             push_undo(ed);
-            if (pl->menu_row == 0) ed->doc.host = (uint8_t)((ed->doc.host + 1u) % 2u);
+            if (pl->menu_row == 0) ed->doc.host = (uint8_t)((ed->doc.host + 1u) % SB_HOST_COUNT);
             else if (pl->menu_row == 1) ed->doc.music = (uint8_t)((ed->doc.music + 1u) % 12u);
             else if (pl->menu_row == 2) ed->doc.light = (uint8_t)((ed->doc.light + 1u) % 8u);
             else if (pl->menu_row == 3) ed->doc.backgrounds[0] = (uint8_t)((ed->doc.backgrounds[0] + 1u) % 5u);
@@ -1016,7 +1025,7 @@ static void put_bef32(uint8_t* p, float f) { uint32_t b = 0; memcpy(&b, &f, 4); 
 
 /* Behaviours the native module runs from the SBB2 table (move, spin and swing are animations). */
 static bool sb_native_behaviour(uint8_t k) {
-    return (k >= SB_BH_CRUMBLE && k <= SB_BH_BREAKABLE) || k == SB_BH_PENDULUM;
+    return (k >= SB_BH_CRUMBLE && k <= SB_BH_BREAKABLE) || k == SB_BH_PENDULUM || k == SB_BH_SEESAW || k == SB_BH_BRIDGE;
 }
 
 int sb_editor_build_sbb2(const SbEditor* ed, uint8_t* out, uint32_t cap) {
@@ -1100,7 +1109,7 @@ static int save_json_to(const SbEditor* ed, const char* path) {
     const SbEdDoc* d = &ed->doc;
     fprintf(f, "{\n");
     fprintf(f, "  \"name\": \"%s\",\n", d->name);
-    fprintf(f, "  \"host\": \"%s\",\n", k_hosts[d->host % 2u]);
+    fprintf(f, "  \"host\": \"%s\",\n", k_hosts[d->host % SB_HOST_COUNT]);
     fprintf(f, "  \"music\": \"%s\",\n", k_music[d->music % 12u]);
     fprintf(f, "  \"light\": \"%s\",\n", k_lights[d->light % 8u]);
     fprintf(f, "  \"backgrounds\": [");
@@ -1153,11 +1162,19 @@ static int save_json_to(const SbEditor* ed, const char* path) {
             fprintf(f, ", \"behaviour\": {\"type\": \"%s\"", k_behaviours[s->behav_kind]);
             if (s->behav_period) fprintf(f, ", \"period\": %u", s->behav_period);
             if (s->behav_kind == SB_BH_MOVE) fprintf(f, ", \"dx\": %.2f, \"dy\": %.2f", s->behav_a, s->behav_b);
-            else if (s->behav_kind == SB_BH_SPIN) fprintf(f, ", \"clockwise\": %s", s->behav_cw ? "true" : "false");
+            else if (s->behav_kind == SB_BH_SPIN) {
+                fprintf(f, ", \"clockwise\": %s", s->behav_cw ? "true" : "false");
+                if (s->behav_a != 0.0f || s->behav_b != 0.0f) /* a shared pivot, in world units (stagedoc) */
+                    fprintf(f, ", \"pivot\": [%.2f, %.2f]", s->x + s->behav_a, s->y + s->behav_b);
+            }
             else if (s->behav_kind == SB_BH_BOUNCE) fprintf(f, ", \"power\": %.2f", s->behav_a);
             else if (s->behav_kind == SB_BH_CONVEYOR) fprintf(f, ", \"speed\": %.2f", s->behav_a);
+            else if (s->behav_kind == SB_BH_CRUMBLE && s->behav_a >= 1.0f)
+                fprintf(f, ", \"wear\": %.0f, \"meteor\": %.2f", s->behav_a, s->behav_b);
             else if (s->behav_kind == SB_BH_SWING || s->behav_kind == SB_BH_PENDULUM)
                 fprintf(f, ", \"angle\": %.2f, \"length\": %.2f", s->behav_a, s->behav_b);
+            else if (s->behav_kind == SB_BH_SEESAW && s->behav_a != 0.0f) fprintf(f, ", \"tilt\": %.2f", s->behav_a);
+            else if (s->behav_kind == SB_BH_BRIDGE && s->behav_a >= 0.5f) fprintf(f, ", \"chain\": %d", (int)(s->behav_a + 0.5f));
             fprintf(f, "}");
         }
         fprintf(f, "}%s\n", (i + 1u < d->shape_count) ? "," : "");
@@ -1308,15 +1325,58 @@ static bool parse_shape(const char* item, SbEdShape* s) {
         float fv = 0.0f;
         if (json_extract_num(bh, "period", &fv)) s->behav_period = (uint16_t)sb_clampf(fv, 0.0f, SB_LOAD_PERIOD_MAX);
         if (s->behav_kind == SB_BH_MOVE) { json_extract_num(bh, "dx", &s->behav_a); json_extract_num(bh, "dy", &s->behav_b); }
-        else if (s->behav_kind == SB_BH_SPIN) { if (json_extract_bool(bh, "clockwise", &bval)) s->behav_cw = bval ? 1u : 0u; }
+        else if (s->behav_kind == SB_BH_SPIN) {
+            if (json_extract_bool(bh, "clockwise", &bval)) s->behav_cw = bval ? 1u : 0u;
+            /* pivot: [x, y] in world units, kept as the offset from the shape's centre (stagedoc.normalize) */
+            const char* pv = strstr(bh, "\"pivot\"");
+            const char* lb = pv ? strchr(pv, '[') : NULL;
+            const char* end = strchr(bh, '}');
+            if (lb && (!end || lb < end)) {
+                float px = 0.0f, py = 0.0f;
+                const char* ep = sb_parse_float(lb + 1, &px);
+                while (ep && (*ep == ' ' || *ep == '\t')) ep++;
+                if (ep && *ep == ',' && sb_parse_float(ep + 1, &py)) {
+                    s->behav_a = px - s->x;
+                    s->behav_b = py - s->y;
+                } else {
+                    exact = false;
+                }
+            }
+            if (!(s->behav_a == s->behav_a) || !(s->behav_b == s->behav_b)) { s->behav_a = 0.0f; s->behav_b = 0.0f; }
+            s->behav_a = sb_clampf(s->behav_a, -SB_SPIN_PIVOT_MAX, SB_SPIN_PIVOT_MAX);
+            s->behav_b = sb_clampf(s->behav_b, -SB_SPIN_PIVOT_MAX, SB_SPIN_PIVOT_MAX);
+        }
         else if (s->behav_kind == SB_BH_BOUNCE) json_extract_num(bh, "power", &s->behav_a);
         else if (s->behav_kind == SB_BH_CONVEYOR) json_extract_num(bh, "speed", &s->behav_a);
+        else if (s->behav_kind == SB_BH_CRUMBLE) {
+            /* wear: frames of wear to fall (0: the classic crumble); meteor: wear per point of downward hit
+             * strength (stagedoc.normalize) */
+            json_extract_num(bh, "wear", &s->behav_a);
+            json_extract_num(bh, "meteor", &s->behav_b);
+            if (!(s->behav_a == s->behav_a)) s->behav_a = 0.0f;
+            if (!(s->behav_b == s->behav_b)) s->behav_b = 0.0f;
+            s->behav_a = sb_clampf(s->behav_a, 0.0f, SB_WEAR_MAX_FRAMES);
+            s->behav_a = (float)(int)s->behav_a;
+            s->behav_b = s->behav_a >= 1.0f ? sb_clampf(s->behav_b, 0.0f, SB_WEAR_METEOR_MAX) : 0.0f;
+        }
         else if (s->behav_kind == SB_BH_SWING || s->behav_kind == SB_BH_PENDULUM) {
             /* angle: swing either way / starting angle, degrees; length: centre to pivot (stagedoc.normalize) */
             json_extract_num(bh, "angle", &s->behav_a);
             json_extract_num(bh, "length", &s->behav_b);
             s->behav_a = sb_clampf(s->behav_a, -180.0f, 180.0f);
             s->behav_b = sb_clampf(s->behav_b, 0.0f, SB_PEND_MAX_LENGTH);
+        }
+        else if (s->behav_kind == SB_BH_SEESAW) {
+            /* tilt: the stops, degrees either way (0: the default 25; stagedoc.normalize) */
+            json_extract_num(bh, "tilt", &s->behav_a);
+            if (!(s->behav_a == s->behav_a)) s->behav_a = 0.0f;
+            s->behav_a = sb_clampf(s->behav_a, 0.0f, SB_SEESAW_MAX_TILT);
+        }
+        else if (s->behav_kind == SB_BH_BRIDGE) {
+            /* chain: which bridge (0 or 1) the plank belongs to (stagedoc.normalize) */
+            json_extract_num(bh, "chain", &s->behav_a);
+            if (!(s->behav_a == s->behav_a)) s->behav_a = 0.0f;
+            s->behav_a = (float)(int)(sb_clampf(s->behav_a, 0.0f, (float)(SB_MAX_BRIDGES - 1u)) + 0.5f);
         }
         s->behav_a = sb_clampf(s->behav_a, -SB_LOAD_BEHAV_MAX, SB_LOAD_BEHAV_MAX);
         s->behav_b = sb_clampf(s->behav_b, -SB_LOAD_BEHAV_MAX, SB_LOAD_BEHAV_MAX);
@@ -1370,7 +1430,7 @@ int sb_editor_load_json(SbEditor* ed, const char* path) {
     sb_editor_init(ed, name);
     char tmp[32];
     int idx;
-    if (json_extract_str(buf, "host", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_hosts, 2)) >= 0) ed->doc.host = (uint8_t)idx;
+    if (json_extract_str(buf, "host", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_hosts, SB_HOST_COUNT)) >= 0) ed->doc.host = (uint8_t)idx;
     if (json_extract_str(buf, "music", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_music, 12)) >= 0) ed->doc.music = (uint8_t)idx;
     if (json_extract_str(buf, "light", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_lights, 8)) >= 0) ed->doc.light = (uint8_t)idx;
     bool tc = true;
@@ -1678,7 +1738,7 @@ int sb_editor_export_sbstage(const SbEditor* ed, const char* dir, char* out_path
     int mn = snprintf(meta, sizeof(meta),
                       "{\n  \"format\": \"sbstage\",\n  \"format_version\": %d,\n  \"name\": \"%s\",\n"
                       "  \"host\": \"%s\",\n  \"needs_native\": %s,\n  \"made_with\": \"in-game editor\"\n}\n",
-                      SB_SBSTAGE_FORMAT_VERSION, name, ed->doc.host % 2u ? "finaldestination" : "battlefield",
+                      SB_SBSTAGE_FORMAT_VERSION, name, k_hosts[ed->doc.host % SB_HOST_COUNT],
                       sb_needs_native(&ed->doc) ? "true" : "false");
     if (mn <= 0 || mn >= (int)sizeof(meta)) return -1;
 
@@ -1917,7 +1977,9 @@ bool sb_editor_shape_pristine(const SbEditor* ed, uint16_t i) {
     const SbEdShape* s = &ed->doc.shapes[i];
     if (!s->baked || s->baked > ed->baked_count || !ed->baked_ok[s->baked - 1u]) return false;
     /* a pendulum moves by what happens in the match: the live pool always draws it, never the baked copy */
-    if (s->behav_kind == SB_BH_PENDULUM) return false;
+    if (s->behav_kind == SB_BH_PENDULUM || s->behav_kind == SB_BH_SEESAW || s->behav_kind == SB_BH_BRIDGE) return false;
+    /* nor a worn crumble: it darkens and falls without collision, which only the pool can draw */
+    if (s->behav_kind == SB_BH_CRUMBLE && s->behav_a >= 1.0f) return false;
     /* the first shape carrying this tag is the baked one; a copy (pasted, mirrored) is a new shape */
     for (uint16_t j = 0; j < i; j++) if (ed->doc.shapes[j].baked == s->baked) return false;
     return same_shape(s, &ed->baked[s->baked - 1u]);
@@ -2098,8 +2160,24 @@ static const char* const k_texture_names[] = {
     "Sand", "Checker", "White", "Water", "Tile", "Grate", "Cloud", "Space"
 };
 static const char* const k_effect_names[] = { "None", "Move", "Spin", "Crumble", "Bounce", "Conveyor", "Breakable",
-                                              "Swing", "Pendulum" };
-static const char* const k_host_names[] = { "Battlefield", "Final Dest" };
+                                              "Swing", "Pendulum", "Seesaw", "Bridge" };
+static const char* const k_host_names[SB_HOST_COUNT] = {
+    "Battlefield", "Final Dest", "Dream Land", "Yoshi's Story", "Fountain"
+};
+
+const char* sb_editor_host_key(unsigned h) { return k_hosts[h % SB_HOST_COUNT]; }
+const char* sb_editor_host_label(unsigned h) { return k_host_names[h % SB_HOST_COUNT]; }
+
+static const int k_host_stages[SB_HOST_COUNT] = { 31, 32, 28, 8, 2 };
+
+int sb_editor_host_stage(unsigned h) { return k_host_stages[h % SB_HOST_COUNT]; }
+
+int sb_editor_host_of_stage(int stage) {
+    for (int h = 0; h < SB_HOST_COUNT; h++) {
+        if (k_host_stages[h] == stage) return h;
+    }
+    return -1;
+}
 static const char* const k_music_names[] = {
     "Mute City", "Battlefield", "Final Dest", "Fountain", "Yoshi's Story", "Corneria",
     "Big Blue", "Brinstar", "Peach's Castle", "Great Bay", "Temple", "Rainbow Cruise"
@@ -2202,7 +2280,7 @@ bool sb_editor_hud_layout(const SbEditor* ed, uint8_t local_port, SbHud* h) {
         else if (strlen(ed->doc.name) <= 16u) snprintf(shown_name, sizeof(shown_name), "%s", ed->doc.name);
         else snprintf(shown_name, sizeof(shown_name), "%.16s..", ed->doc.name);
         const char* vals[SB_STAGE_ROWS] = {
-            k_host_names[ed->doc.host % 2u], k_music_names[ed->doc.music % 12u],
+            k_host_names[ed->doc.host % SB_HOST_COUNT], k_music_names[ed->doc.music % 12u],
             k_light_names[ed->doc.light % 8u], k_bg_names[ed->doc.backgrounds[0] % 5u],
             ed->doc.title_card ? "On" : "Off", shown_name,
             sb_editor_export_named(ed) ? "named file" : "dated file"
