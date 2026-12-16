@@ -215,7 +215,7 @@ struct IO { int BackendFlags=0, events=0; bool keys[12]{};
 namespace ImGui { IO& GetIO() { return io; } }
 static bool phob;
 static bool phob_native_open() { return phob; }
-struct State { bool open=false, menu_open=false, fill_window=false, practice_pad_armed=false; };
+struct State { bool open=false, menu_open=false, fill_window=false, practice_pad_armed=false; int rebind_action=-1; };
 struct Pad { unsigned button; int stick_x,stick_y; unsigned trig_l=0, trig_r=0; };
 static int checks;
 #define CHECK(x) do { ++checks; if (!(x)) std::abort(); } while(0)
@@ -252,7 +252,7 @@ int main() {
         self.assertIn('if (practice_nav && !state.practice_nav_was) state.settings_controller_port = std::clamp(practice.controller_port, 0, 3);', frame)
         self.assertIn('int nav_port = followed;', frame)
         self.assertIn('else if (have_pad && nav_active && state.practice_pad_armed)', frame)
-        self.assertIn('if (have_pad && nav_active && state.practice_pad_armed && phob_native_open())', frame)
+        self.assertIn('if (have_pad && nav_active && state.practice_pad_armed && (phob_native_open() || state.rebind_action >= 0 || hold_after_rebind))', frame)
         self.assertIn('settings_input::gamepad(io, navigation_pads[nav_port]);', frame)
         # Final state applies after even the small menu's resume action.
         final = frame.rindex('settings_input::navigation(')
@@ -281,8 +281,8 @@ static std::atomic<unsigned short> g_ui_withheld{0};
 // The SHFFL online D-pad rule (window.cpp): off here, so it leaves the pads alone.
 #include <cstdint>
 static std::atomic<int> g_shffl_online_dpad{0};
-static unsigned scene_major = 0, scene_minor = 0;
-namespace mu_plugin { static bool media_loaded() { return false; } }
+static unsigned scene_major = 0, scene_minor = 0, scene_frame = 0;
+namespace mu_plugin { static bool media_loaded() { return false; } static uint32_t withheld_buttons() { return 0; } }
 static bool replay_viewing() { return false; }
 namespace host { static std::atomic<bool> g_meleevs_battle{false}; }
 static int checks;
