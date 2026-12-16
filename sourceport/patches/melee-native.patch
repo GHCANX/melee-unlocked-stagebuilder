@@ -146731,7 +146731,7 @@ index f8c4573e8..c87a678cc 100644
 +    {
 +        /* shim/mu_pro_tag_robot.c: a pro AI's robot, drawn with the tags' own letters. */
 +        void mu_pro_tag_robot_draw(void* object);
-+        un_804D6D78->render_callback = mu_pro_tag_robot_draw;
++        un_804D6D78->render_callback = mu_pro_tag_robot_draw; { void mu_sis_reserve(HSD_Text* t, unsigned size); mu_sis_reserve(un_804D6D78, 0x1000); }   /* respawns grow it a little: never reallocated (1.0.71 crash) */
 +    }
 +#endif
 +    un_802FCBA0();
@@ -190038,7 +190038,7 @@ index dc6746eeed95461347f21822856857ff13243a50..1b4318d5246a8cc5cba45cec12912809
 +#ifdef MELEE_DOUBLES
 +                     option == MU_SLP_OPT_DOUBLES ? MU_SLP_MODE_TEAMS :
 +#endif
-+                     option == MU_SLP_OPT_SLIPPI ? MU_SLP_MODE_TEAMS : option == MU_SLP_OPT_TOURNAMENT ? MU_SLP_MODE_PARTY : option;
++                     option == MU_SLP_OPT_SLIPPI ? MU_SLP_MODE_TEAMS : option == MU_SLP_OPT_TOURNAMENT ? MU_SLP_MODE_PARTY : option >= MU_SLP_OPT_PLUGIN0 ? MU_SLP_MODE_DIRECT : option;
 +#if MU_SQUAD
 +        /* Based on Squad Strike by Chris (x9x9x9x9x9), https://github.com/x9x9x9x9x9/squad-strike v1.0.0, used with the author's permission (11-03-2026) */
 +        if (option == MU_SLP_OPT_SQUAD) source = MU_SLP_MODE_UNRANKED;
@@ -193235,9 +193235,9 @@ index dfb2b55106a82efbe95ad5a3ac1d15ae809dad0e..558d5a2b3ac782d6088cf677c4ffa3f0
 +static void mnStageSel_AltTextProc(HSD_GObj* gobj)
 +{
 +    HSD_JObj* jobj = GET_JOBJ(gobj);
-+    HSD_JObj* txt = jobj->child->next;
-+    HSD_JObj* alt = txt->next;
-+    s32* ud = HSD_GObjGetUserData(gobj);   /* text frame, alt frame, state */
++    HSD_JObj* txt = jobj != NULL && jobj->child != NULL ? jobj->child->next : NULL;
++    HSD_JObj* alt = txt != NULL ? txt->next : NULL;
++    s32* ud = HSD_GObjGetUserData(gobj); if (txt == NULL || alt == NULL || ud == NULL) return;   /* a header model without both texts (1.0.71 crash): no blend */
 +
 +    ud[2] = mnStageSel_804D6CAE == MNSTAGESEL_ID_GRPS ? 1 : 0;
 +    if (ud[2] == 0) {
@@ -217119,10 +217119,10 @@ index 869fe2379..495e76677 100644
 -void HSD_SisLib_803A8134(void* cursor, HSD_Text* text, f32* out_width,
 +#ifdef MU_NATIVE
 +static int sisRejectInvalidCursor(HSD_Text* text, const u8* cursor)
-+{
++{ extern int mu_readable_ptr(const void* p);   /* 1.0.85: a cursor at 0x0BFFFF4A, mapped by nothing */
 +    /* The reported menu fault read 0x5BBB as a SIS cursor. The low 64 KiB cannot
 +     * contain game text. Hide only this text object instead of dereferencing it. */
-+    if ((uintptr_t) cursor < 0x10000) {
++    if ((uintptr_t) cursor < 0x10000 || !mu_readable_ptr(cursor)) {
 +        OSReport("SIS: invalid text cursor %p (font %u); hiding text\n", cursor, text->font_idx);
 +        text->hidden = 1;
 +        return 1;

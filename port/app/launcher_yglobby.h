@@ -35,10 +35,15 @@ struct Room { std::wstring name, host, rules; std::vector<int> members; int mode
               int attributes = -1; };
 struct Side { int main; std::wstring name; };
 struct Live { std::vector<Side> a, b; int kind = 0; std::wstring what, game; int viewers = 0; int build = 0; std::wstring code; };
+struct Standing { std::wstring name, user; int place, rating, wins, matches; };
+struct RankedResult { std::wstring at, result; int rating, change; };
 struct Data {
+  std::vector<RankedResult> results;
+  std::vector<Standing> leaders;
   bool known = false;
   int online = 0, in_match = 0, in_rooms = 0, waiting[3] = {}, playing[3] = {};
   std::vector<Player> players;
+  std::vector<Player> offline_friends;   // YouGame friends not online now (owner 12-12: the Friends tab lists them too)
   std::vector<Room> rooms;
   std::vector<Live> live;
   Player me;
@@ -86,6 +91,7 @@ void sign_out_code();
 void friend_action(const std::string& username, bool accept, std::function<void(const std::wstring&)> done);
 void fit();   // the launcher window changed size
 void refresh();
+void refresh_history();
 bool me_pending();   // the YouGame app runs and its answer for you has not come yet   // a lobby setting changed outside the page (the skin): the launcher saves it
 void set_seen_mains(std::map<std::string, int> seen);   // other players' last characters in your replays (lower-case name or code)
 // What you are playing right now (a character 0-25, -1 none), asked by the worker at most every few seconds: shared
@@ -106,6 +112,7 @@ std::string party_pass(const std::string& code);
 // Challenge on a player (owner 12-01: "make a real room and invite the person I'm challenging"): their code from the names
 // the launchers share, then the game starts with this player's lobby open and that player invited (play(7)). False when
 // their code is not known (the lobby still opens; they type its code). take_challenge: the code for play(7).
+bool invite_with_rules(const std::string& user, int mode, int stocks, int items, int privacy, int seats);
 bool challenge(const std::string& username, std::wstring* say);
 std::string take_challenge();
 // This player's lobby in the game (User/lobby-now.json, written by the game): the same lobby both launcher looks show.
@@ -129,8 +136,21 @@ bool pick_main(HWND owner, POINT screen);   // the character menu; true when the
 // For another view of the same lobby (the Brawl Online skin): its data, how the YouGame source is doing
 // (0 loading, 1 answering, 2 not opened to the launcher yet, 3 not reachable), and its actions.
 Data current();
+std::string hosted_friends_room();
+bool room_settings_public();
+// Reactions on a public chat line (owner 12-13, as Discord): each emoji, who reacted, and whether you did; a toggle adds or
+// takes off yours (shown at once, everyone's at the next refresh).
+struct Reaction { std::string emoji; std::vector<std::string> users; bool mine = false; };
+std::vector<Reaction> reactions(const std::string& message_id);
+// Owner 12-14 (as Discord): a public line's edit by its author (body replaced, "(edited)"), and the line it replies to.
+bool edited_body(const std::string& id, const std::wstring& author_username, std::wstring* body);
+std::string reply_parent(const std::string& id, const std::wstring& author_username);
+void edit_message(const std::string& id, const std::wstring& body);
+void toggle_reaction(const std::string& message_id, const std::string& emoji);          // the Create room dialog's privacy is Public   // the Friends room this PC's game hosts now, "" otherwise
 int source_state();
 void game_wants_view();
+bool game_running();
+int main_of_user(const std::wstring& username);
 void set_game_running(bool on);   // while a game this launcher started runs, the lobby stays fresh for its YouGame page   // the game's YouGame page asked for the lobby (muLobbyView): keep it fresh for 15 s
 void attach_view(HWND view);   // the worker also runs while this window is in view, and posts WM_APP + 1 to it
 // Feedback belongs to the invoking view; absent a sink, it goes to the native lobby page.
@@ -161,6 +181,7 @@ bool is_dev(const Player& p);   // Melee Unlocked's developer account (by YouGam
 // naming themselves.
 struct NameTag { const wchar_t* word; int style; COLORREF name = 0; };   // name: the holder's name in that colour (0 the usual)
 const NameTag* tag_of(const Player& p);
+COLORREF chat_name_colour(const Player& p, COLORREF fallback);
 // The tag drawn in r (pixels): its look (animated looks move with the clock; tag_animating() says to repaint).
 void draw_tag(HDC dc, RECT r, const NameTag& tag, HFONT f, COLORREF bg);
 double tag_lead(const NameTag& tag, double h);   // extra width before the word (a heart), in h's units
@@ -194,10 +215,18 @@ struct GameInboxLine { bool pub = false; std::string user, name, text; };
 std::vector<GameInboxLine> dm_take_inbox();
 // The game's public chat (YouGame's #general for Melee Unlocked, /api/games/<slug>/chat; owner 12-06). Polled while
 // the launcher is open; send answers YouGame's refusal as given ("sign_in", "muted", "banned").
+// sender: the YouGame username (owner 12-14: "Message" on a chat name opened "Player not found" with the game's u- id);
+// from: the game's own id for them (u-...), what the game's chat uses.
 struct PublicLine { std::string id; std::wstring name, body; long long at = 0; bool mine = false;
-                    std::wstring sender; int main = -1; };
-struct PublicChat { std::vector<PublicLine> lines; std::wstring note; bool signed_in = false, loaded = false; };
+                    std::wstring sender, from; int main = -1; };
+struct PublicChat { std::vector<PublicLine> lines; std::wstring note; bool signed_in = false, loaded = false;
+                    bool more = false;   // YouGame has older lines than these (scrolling up asks for them) };
+};
+// Owner 12-11 ("scroll chat up basically infinitely"): the next older page of public chat, in the background.
+void public_chat_more();
 PublicChat public_chat();
-void public_chat_send(const std::wstring& text);
+void public_chat_send(const std::wstring& text, const std::string& reply_to = std::string());
+// Removes your own public line (YouGame DELETE /api/games/<slug>/chat?message=<id>; owner 12-14: within 1 minute).
+void public_chat_delete(const std::string& id);
 
 }  // namespace launcher::yglobby
