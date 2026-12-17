@@ -1,6 +1,6 @@
 name: Sync with upstream Melee Unlocked
 
-# Every hour: if hero88go/melee-unlocked has a vX.Y.Z tag newer than this fork's VERSION, this workflow
+# Run by hand: if hero88go/melee-unlocked has a vX.Y.Z tag newer than this fork's VERSION, this workflow
 #   1. merges it into sync/vX.Y.Z, refreshes the Stage Builder module from GHCANX/melee-stagebuilder's main,
 #      and opens a pull request;
 #   2. builds the game library for Linux and Windows with stagebuilder.yml;
@@ -17,9 +17,8 @@ name: Sync with upstream Melee Unlocked
 #     stops at an issue.
 #   ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN: lets Claude Code fix conflicts and broken builds.
 
+# The hourly schedule was removed: this repository is being retired (see FORK.md). Run by hand only.
 on:
-  schedule:
-    - cron: "17 * * * *"
   workflow_dispatch:
     inputs:
       version:

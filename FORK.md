@@ -1,5 +1,9 @@
 # Melee Unlocked with the Stage Builder built in
 
+> **Retired.** This fork is no longer updated or released. Players get the Stage Builder from
+> [Melee Unlocked's releases](https://github.com/hero88go/melee-unlocked/releases); Stage Builder changes go there
+> through [GHCANX/melee-unlocked](https://github.com/GHCANX/melee-unlocked).
+
 This repository is a fork of [hero88go/melee-unlocked](https://github.com/hero88go/melee-unlocked) (GPL-3.0-or-later).
 It adds the native in-game editor of [GHCANX/melee-stagebuilder](https://github.com/GHCANX/melee-stagebuilder)
 to the game library (`melee_game`), so players do not need a separately built library that matches their Melee
