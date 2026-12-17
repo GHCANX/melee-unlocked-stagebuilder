@@ -1,10 +1,17 @@
 #!/bin/bash
 # Builds the native Linux game, Source Port and launcher from this tree and packages
-# release/MeleeUnlocked-<version>-linux-x86_64.tar.gz. Run under Linux or WSL (Ubuntu 24.04):
+# release/MeleeUnlocked-<version>-linux-x86_64.tar.gz, then the same folder as
+# release/MeleeUnlocked-<version>-x86_64.AppImage (needs desktop-file-utils). Run under Linux or WSL (Ubuntu 24.04):
 #   bash tools/build_linux_release.sh
 # publish_release.ps1 runs it before every publish, so each release carries the Linux package.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# The Stage Builder is built in: the decomp sources get every native patch, stagebuilder-native.patch last (it hooks
+# the editor into Battlefield and Final Destination; already-applied patches are skipped), and the base stage kit
+# (StageBuilder/, data only) is built from the melee-stagebuilder commit in sourceport/game/mexstages/stagebuilder/UPSTREAM
+# (needs git and the .NET 10 SDK). package_linux_release.py refuses a build without either.
+python3 tools/prepare_native_sources.py
+python3 tools/build_stagebuilder_kit.py
 # Same switches as the Windows release: Squad Strike and Doubles built in (the pool key carries them).
 python3 tools/build_linux.py --squad-strike --doubles
 # The compatibility build for processors without AVX2, which the launcher starts on them.
@@ -14,3 +21,5 @@ python3 tools/build_linux.py --squad-strike --doubles --cpu SSE2 --build-dir bui
 #   python3 tools/gecko_functions.py --linux --objdump objdump build-linux-game/melee_game.dbg build-linux-game-compat/melee_game.dbg
 python3 tools/gecko_functions.py --check --linux --objdump objdump build-linux-game/melee_game.dbg build-linux-game-compat/melee_game.dbg
 python3 tools/package_linux_release.py
+# The AppImage: the folder above with an AppRun that installs it into ~/.local/share/MeleeUnlocked.
+python3 tools/package_linux_appimage.py --check
