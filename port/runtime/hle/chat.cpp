@@ -73,7 +73,11 @@ pad::In g_prev[4];
 int g_guard[4] = {};                  // after a controller's keyboard closes: neutral until its buttons are up
 uint32_t g_last_frame = 0xFFFFFFFFu;
 bool g_in_match = false;
+bool g_main_menu = false;   // Melee's main menu (scene 01): where YouGame's public chat shows by default (owner 12-14)
 bool g_lobby_page = false;
+// Owner 12-11 (chat stuck open on the lobby's select, typing "yyy"): the page counts only while its panel was drawn in
+// the last moment; the "closed" call that cleared it could be missed, and Y then opened chat on the select.
+static bool lobby_page_live() { return g_lobby_page && ::chat::inline_panel(); }
 unsigned g_lobby_chat_ports = 0;
 bool g_skip_char = false;             // the WM_CHAR of the key that opened the line
 std::set<std::string> g_words;
@@ -405,6 +409,13 @@ std::vector<int> channels_locked() {
   if (c.empty()) c.push_back(kChAll);
   return c;
 }
+// Where public lines show by default (owner 12-14): the main menu, with no room and no match; anywhere while a player
+// has Tab'd to the Public channel.
+bool public_view_locked() {
+  if (g_kb.channel == kChPublic) return true;
+  for (const auto& t : g_pads) if (t.channel == kChPublic) return true;
+  return g_main_menu && !g_in_match && !g_room;
+}
 void set_channel_locked(Typer& t, int ch) {
   t.channel = ch;
   t.team = ch == kChTeam;
@@ -564,6 +575,9 @@ bool settings_read(const std::string& key, const std::string& value) {
   if (key == "chat_mode") g_settings.mode = std::clamp(n, 0, 2);
   else if (key == "chat_time") g_settings.timestamps = std::clamp(n, 0, 2);
   else if (key == "chat_hide_words") g_settings.hide_words = n != 0;
+  else if (key == "chat_public_in_game") g_settings.public_in_game = n != 0;
+  else if (key == "chat_public_everywhere") g_settings.public_everywhere = n != 0;
+  else if (key == "chat_party_in_game") g_settings.party_in_game = n != 0;
   else if (key == "chat_feed_size") g_settings.feed_size = std::clamp(n, 0, 2);
   else if (key == "chat_feed_pos") g_settings.feed_position = std::clamp(n, 0, 5);
   else if (key == "chat_feed_x") g_settings.feed_x = std::clamp((float)std::atof(value.c_str()), 0.05f, 1.0f);
@@ -598,7 +612,7 @@ bool settings_read(const std::string& key, const std::string& value) {
 std::string settings_lines() {
   std::lock_guard<std::mutex> lk(g_mu);
   std::string out = "chat_mode " + std::to_string(g_settings.mode) + "\nchat_time " + std::to_string(g_settings.timestamps) +
-                    "\nchat_hide_words " + std::to_string(g_settings.hide_words ? 1 : 0) + "\nchat_feed_size " +
+                    "\nchat_hide_words " + std::to_string(g_settings.hide_words ? 1 : 0) + "\nchat_public_in_game " + std::to_string(g_settings.public_in_game ? 1 : 0) + "\nchat_public_everywhere " + std::to_string(g_settings.public_everywhere ? 1 : 0) + "\nchat_party_in_game " + std::to_string(g_settings.party_in_game ? 1 : 0) + "\nchat_feed_size " +
                     std::to_string(g_settings.feed_size) + "\nchat_feed_pos " + std::to_string(g_settings.feed_position) +
                     "\nchat_pad_layout " + std::to_string(g_settings.pad_layout) + "\nchat_css_place " +
                     std::to_string(g_settings.css_place) + "\nchat_css_show " + std::to_string(g_settings.css_show ? 1 : 0) +
@@ -790,6 +804,7 @@ std::vector<std::pair<Via, std::vector<uint8_t>>> take_outgoing() {
 // ---- typing ----
 bool available() { std::lock_guard<std::mutex> lk(g_mu); return available_locked(); }
 void set_scene(bool in_match) { std::lock_guard<std::mutex> lk(g_mu); g_in_match = in_match; }
+void set_main_menu(bool on) { std::lock_guard<std::mutex> lk(g_mu); g_main_menu = on; }
 bool keyboard_open() { std::lock_guard<std::mutex> lk(g_mu); return g_kb.open; }
 static std::atomic<long long> g_inline_panel_ms{0};
 static long long inline_now_ms() {
@@ -1003,6 +1018,9 @@ void receive_dm_from(const std::string& user, const std::string& from, const std
 void receive_public(const std::string& user, const std::string& name, const std::string& text) {
   std::lock_guard<std::mutex> lk(g_mu);
   if (g_settings.mode != kEveryone) { host::log("chat: a public line was not shown (chat mode %d)", g_settings.mode); return; }   // Friends and Lobby, Off
+  // Owner 12-11: public chat in the game for everyone, never in a ranked match, and not at all with "Hide public chat in game".
+  if (!g_settings.public_in_game) return;
+  if (g_session.match && g_session.ranked) return;
   Entry e;
   e.name = clean_name(name);
   e.key = "ygp:" + (user.empty() ? e.name : user);
@@ -1018,7 +1036,7 @@ void receive_public(const std::string& user, const std::string& name, const std:
 void filter_pads(PadView pads[4], unsigned keyboard_ports, uint32_t frame) {
   {   // the lobby beta: the launcher's new direct messages for this player, asked every 5 s (owner 12-04)
     static bool started = false;
-    if (!started && host::lobby_beta()) {
+    if (!started) {   // owner 12-11: public chat for everyone, not only the lobby beta
       started = true;
       std::thread([] {
         // tests only: MELEE_TEST_DM=<text> arrives once from "Grizzly" after 3 s (hidden captures, no launcher)
@@ -1046,7 +1064,7 @@ void filter_pads(PadView pads[4], unsigned keyboard_ports, uint32_t frame) {
   std::lock_guard<std::mutex> lk(g_mu);
   const bool step = frame != g_last_frame;
   g_last_frame = frame;
-  if (step && g_lobby_page) {
+  if (step && lobby_page_live()) {
     // The online/main menu is scene 01. A bridge handoff can go straight to
     // Friends CSS before the previous guest menu gets to send its close.
     uint32_t major, minor, match_frame;
@@ -1105,7 +1123,7 @@ void filter_pads(PadView pads[4], unsigned keyboard_ports, uint32_t frame) {
         }
       } else if (!t.open) {
         if (can && pad_input && !g_in_match && (pressed & pad::kY) && host::lobby_beta() &&
-            g_settings.pad_open != 2 && g_settings.hud_chat && !g_settings.hud_hide_all && g_lobby_page &&
+            g_settings.pad_open != 2 && g_settings.hud_chat && !g_settings.hud_hide_all && lobby_page_live() &&
             (!g_capture || (g_capture_join && g_capture_pad < 0))) {
           if (g_capture_join) capture_finish_locked(2, g_kb.text);
           open_pad(s, in);
@@ -1185,6 +1203,16 @@ View view() {
       host::log("chat: in-match feed %d %s %s %s: %s", g_settings.feed_scope, feed_hides ? "hides" : "shows", e.dm ? "[Friend]" : "[Public]", e.name.c_str(), e.text.c_str());
     }
     if (feed_hides) continue;
+    if (e.pub && !e.self && !g_settings.public_everywhere && !public_view_locked()) {   // main menu only (owner 12-14)
+      static std::set<uint32_t> told;
+      if (told.insert(e.id).second) host::log("chat: public line kept for the main menu (%s): %s", g_in_match ? "match" : g_room ? "room" : "select", e.text.c_str());
+      continue;
+    }
+    if (e.pub && !e.self) {   // the proof of where public chat shows (once a line)
+      static std::set<uint32_t> shown;
+      if (shown.insert(e.id).second) host::log("chat: public line shown (%s): %s", g_main_menu ? "main menu" : g_in_match ? "match" : g_room ? "room" : "everywhere on", e.text.c_str());
+    }
+    if (e.party && !e.self && !g_settings.party_in_game) continue;   // party chat kept to the launcher (owner 12-14 option)
     if (e.pub && g_settings.mode != kEveryone) continue;
     Line l;
     l.time = time_text(e.wall, e.dm && !g_settings.timestamps ? 1 : g_settings.timestamps);   // a DM always says when

@@ -30,6 +30,12 @@ struct Settings {
   int mode = kEveryone;      // who this player sees and can write to
   int timestamps = 1;        // 0 off, 1 h:mm, 2 h:mm:ss
   bool hide_words = true;    // listed words show as asterisks
+  bool public_in_game = true;   // owner 12-11: public chat shows in the game for everyone (never in a ranked match);
+                                // off: "Hide public chat in game", only the match's own chat
+  // Owner 12-14: YouGame's public chat shows on the main menu only (not in rooms, select screens or matches) unless
+  // "Public chat everywhere" is on; Tab to the Public channel shows it anywhere. Party chat can be kept to the launcher.
+  bool public_everywhere = false;
+  bool party_in_game = true;
   int feed_size = 1;         // 0 small, 1 normal, 2 large
   int feed_position = 0;     // in a match: 0 automatic (bottom right in a 1v1, else the side bar or top right),
                              // 1 bottom right, 2 side bar, 3 top right, 4 bottom drawer, 5 where it was dragged
@@ -88,6 +94,7 @@ struct Session {
   bool match = false;        // a match connection is up
   bool friendly = false;     // Direct, Teams, the Friends room, the Lobby: people this player chose
   bool teams = false;
+  bool ranked = false;       // a ranked match: public chat stays out of it (owner 12-11)
   uint8_t local_port = 0xFF;
   uint8_t local_team = 0xFF;
   uint8_t local_character = 0xFF;   // the fighter this player has picked now
@@ -116,6 +123,7 @@ std::vector<std::pair<Via, std::vector<uint8_t>>> take_outgoing();
 // ---- typing ----
 bool available();                // someone to chat with and chat not turned off
 void set_scene(bool in_match);   // the online layer, once a frame: an online match is on
+void set_main_menu(bool on);   // Melee's main menu is up (scene major 01)
 void set_lobby_page(bool open);  // Y opens chat on the beta page; on CSS it remains a game/menu button
 // The PC keyboard (window procedure). True when the key is chat's (it does not reach the game).
 // `bound_live`: the key is bound to a keyboard-fed fighter; in a live match it then opens nothing.
